@@ -1,6 +1,6 @@
 import { SERVER_URL, sessionToken } from './coaching';
 import {
-  gql, BOARDS, fetchBoardColumns, paginateQuery, setRelation, uploadFileToColumn, idbGet, idbSet,
+  gql, BOARDS, fetchBoardColumns, paginateQuery, setRelation, idbGet, idbSet,
 } from './monday';
 import {
   BOOKING_BOARD_ID, BK, OPP, CONTRACT_COLS, GROUP_BY_ENTITY, buildBookingColumnValues,
@@ -242,27 +242,6 @@ export async function fetchBookingInvoices({ userId, maxAgeMs = INVOICE_TTL_MS }
 }
 
 // ── Create invoices (one deal, all rows in one go) ───────────────
-async function attachContract(itemId, assets) {
-  const notes = [];
-  for (const a of assets) {
-    try {
-      let uploaded = false;
-      try {
-        const res = await fetch(a.publicUrl);
-        if (res.ok) uploaded = await uploadFileToColumn(itemId, BK.CONTRACT, await res.blob(), a.name || 'contract');
-      } catch { /* fall through to a link */ }
-      if (!uploaded) {
-        const value = JSON.stringify(JSON.stringify({ files: [{ url: a.url, name: a.name || 'Contract', fileType: 'LINK' }] }));
-        await gql(`mutation { change_column_value(board_id: ${BOOKING_BOARD_ID}, item_id: ${itemId}, column_id: "${BK.CONTRACT}", value: ${value}) { id } }`);
-        notes.push(`${a.name || 'Contract'} attached as a link`);
-      }
-    } catch (e) {
-      notes.push(`Contract not attached (${String(e.message).slice(0, 80)})`);
-    }
-  }
-  return notes;
-}
-
 // Asks our server to copy the deal's signed agreement onto the new invoices. Monday has no copy-file
 // call and the file store does not let a browser download, so this has to happen server-side.
 async function attachContractOnServer(oppId, itemIds) {
@@ -311,8 +290,6 @@ export async function createBookingInvoices({ rows, oppId, bdUserIds, project, e
         try { await setRelation(BOOKING_BOARD_ID, itemId, BK.ACCOUNT_REL, accountIds); }
         catch (e) { notes.push(`Account link failed (${String(e.message).slice(0, 60)})`); }
       }
-      // With a deal to copy from, the server attaches the contract once all rows exist (below).
-      if (contractAssets.length && !oppId) notes.push(...await attachContract(itemId, contractAssets));
       result = { rowId: row.id, ok: true, itemId, notes };
     } catch (e) {
       result = { rowId: row.id, ok: false, error: String(e.message).slice(0, 300), notes: [] };
@@ -329,13 +306,16 @@ export async function createBookingInvoices({ rows, oppId, bdUserIds, project, e
         for (const r of created) {
           const hit = out.results?.find(x => x.itemId === r.itemId && x.ok);
           if (hit) r.contractAttached = true;
-          else r.notes.push(`Contract not attached (${out.results?.find(x => x.itemId === r.itemId && !x.ok)?.error ?? out.reason ?? 'unknown'})`);
+          else {
+            r.contractFailed = true;
+            r.notes.push(`Contract NOT attached (${out.results?.find(x => x.itemId === r.itemId && !x.ok)?.error ?? out.reason ?? 'unknown'}). Attach it from the opportunity by hand.`);
+          }
         }
       } catch (e) {
-        // Fall back to trying from the browser; it usually cannot, so say so plainly.
+        // No browser fallback: a link to a protected file opens blank, which is worse than saying it failed.
         for (const r of created) {
-          r.notes.push(`Contract not attached by the server (${String(e.message).slice(0, 80)})`);
-          r.notes.push(...await attachContract(r.itemId, contractAssets));
+          r.contractFailed = true;
+          r.notes.push(`Contract NOT attached: the server could not be reached or refused (${String(e.message).slice(0, 120)}). Attach it from the opportunity by hand.`);
         }
       }
     }

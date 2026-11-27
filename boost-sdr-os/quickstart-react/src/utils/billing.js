@@ -220,6 +220,20 @@ export function buildDraft(opp, meta, { count, startNumber = 1, existingCount = 
   });
 }
 
+// Keeps a line's name in step when its share, amount or currency is edited: the "- 25%" and the
+// "(£6,100)" in a name like "Innocent - Payment 2 - 25% (£6,100)" are rewritten, the rest is left alone.
+export function syncRowName(name, { percent, amount, currency }) {
+  let n = String(name ?? '');
+  const pct = parseNum(percent);
+  if (pct !== null) n = n.replace(/(\s-\s)\d+(?:\.\d+)?%/, `$1${round2(pct)}%`);
+  const amt = parseNum(amount);
+  if (amt !== null) {
+    // The last "(£1,234.56)" style bracket only, so a PO number or other note in brackets is untouched.
+    n = n.replace(/\s\((?:[£$€₪])?[\d,]+(?:\.\d+)?(?: [A-Z]{3})?\)(?!.*\((?:[£$€₪]|\d))/, ` (${formatAmount(amt, currency)})`);
+  }
+  return n;
+}
+
 // ── Later top-ups on an existing project ─────────────────────────
 export const EXTRA_KINDS = [
   { id: 'expenses', label: 'Additional expenses' },
