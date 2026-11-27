@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { fetchOpportunities, peekCachedOpportunities, relIds } from '../api/monday';
 import { fetchBookingInvoices, peekBookingInvoices, invalidateBookingInvoices } from '../api/billing';
-import { OPP, isPsJob, invoicesCoverOpp, parseNum, BILLING_START } from '../utils/billing';
+import { OPP, MONTHS, isPsJob, invoicesCoverOpp, parseNum, BILLING_START } from '../utils/billing';
 
 const DAY = 86400000;
 const WON_WINDOW_DAYS = 120; // only recent wins are chased; older ones are history
@@ -23,7 +23,7 @@ function ownerIds(item) {
 
 const noop = () => {};
 const BillingContext = createContext({
-  pending: [], pendingCount: 0, invoices: [], loading: false, error: null,
+  pending: [], pendingCount: 0, attention: { deals: 0, overdue: 0, release: 0, total: 0 }, staleDeals: 0, invoices: [], loading: false, error: null,
   target: null, wonPrompt: null, showWonPrompt: noop, dismissWonPrompt: noop, reload: noop, openBilling: noop, openProject: noop, patchInvoice: noop, clearTarget: noop, markHandled: noop, billedCountFor: () => 0,
 });
 
@@ -113,6 +113,32 @@ export function BillingProvider({ user, onNavigate, children }) {
       .sort((a, b) => (b.closedDate || '').localeCompare(a.closedDate || ''));
   }, [opps, user?.id, handled, flagged, invoices]);
 
+  // What the Billing badge counts: PS deals still to bill, invoices to chase, and lines whose month
+  // of work has arrived but are still waiting for the rep to release them (New! / Awaiting Invoice).
+  const attention = useMemo(() => {
+    const now = new Date();
+    const nowIdx = now.getFullYear() * 12 + now.getMonth();
+    const overdue = invoices.filter(i => i.kind === 'overdue').length;
+    const release = invoices.filter(i => {
+      if (i.kind !== 'awaiting') return false;
+      const m = MONTHS.indexOf(i.month);
+      const y = parseInt(i.year, 10);
+      return m >= 0 && y > 0 && y * 12 + m <= nowIdx;
+    }).length;
+    return { deals: pending.length, overdue, release, total: pending.length + overdue + release };
+  }, [pending, invoices]);
+
+  // My open deals nobody has touched for 14 days or more (the same rule as the scoreboard's stale deals).
+  const staleDeals = useMemo(() => {
+    if (!user?.id) return 0;
+    return opps.filter(o => {
+      const stage = text(o, OPP.STAGE);
+      if (stage === 'Won' || stage === 'Lost') return false;
+      if (!ownerIds(o).includes(String(user.id))) return false;
+      return o.updated_at && (Date.now() - new Date(o.updated_at).getTime()) / DAY >= 14;
+    }).length;
+  }, [opps, user?.id]);
+
   const markHandled = useCallback(oppId => {
     setHandled(prev => { const n = new Set(prev); n.add(String(oppId)); writeSet(STORE_KEY, n); return n; });
   }, []);
@@ -138,10 +164,10 @@ export function BillingProvider({ user, onNavigate, children }) {
   }, []);
 
   const value = useMemo(() => ({
-    pending, pendingCount: pending.length, invoices, loading, error, target, wonPrompt,
+    pending, pendingCount: pending.length, attention, staleDeals, invoices, loading, error, target, wonPrompt,
     showWonPrompt, dismissWonPrompt: () => setWonPrompt(null),
     reload, openBilling, openProject, patchInvoice, clearTarget: () => setTarget(null), markHandled, billedCountFor,
-  }), [pending, invoices, loading, error, target, wonPrompt, showWonPrompt, reload, openBilling, openProject, patchInvoice, markHandled, billedCountFor]);
+  }), [pending, attention, staleDeals, invoices, loading, error, target, wonPrompt, showWonPrompt, reload, openBilling, openProject, patchInvoice, markHandled, billedCountFor]);
 
   return <BillingContext.Provider value={value}>{children}</BillingContext.Provider>;
 }

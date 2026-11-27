@@ -10,7 +10,8 @@ import Revenue from './pages/Revenue';
 import Billing from './pages/Billing';
 import Coaching from './pages/Coaching';
 import WonPrompt from './components/billing/WonPrompt';
-import { BillingProvider, useBilling } from './billing/BillingContext';
+import { BillingProvider } from './billing/BillingContext';
+import { useNavBadges } from './billing/useNavBadges';
 import boostLockup from './assets/brand/boost-lockup-white.png';
 import './App.css';
 import { sortAlpha } from './utils/sortOptions';
@@ -50,7 +51,7 @@ export default function App() {
 }
 
 function AppShell({ tab, setTab, user }) {
-  const { pendingCount } = useBilling();
+  const badges = useNavBadges(user, tab);
   const [region, setRegion] = useState('UK');
   const [month, setMonth] = useState(getMonthOptions()[0].value);
   const monthOptions = getMonthOptions();
@@ -86,8 +87,11 @@ function AppShell({ tab, setTab, user }) {
               }`}
             >
               {t.label}
-              {t.id === 'billing' && pendingCount > 0 && (
-                <span title={`${pendingCount} won deal${pendingCount === 1 ? '' : 's'} awaiting billing`} className="ml-1.5 inline-grid place-items-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber text-white text-[10.5px] font-bold align-middle">{pendingCount}</span>
+              {badges[t.id] && (
+                <span
+                  title={badges[t.id].title}
+                  className={`ml-1.5 inline-grid place-items-center min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10.5px] font-bold align-middle ${badges[t.id].tone === 'red' ? 'bg-red' : 'bg-amber'}`}
+                >{badges[t.id].n > 99 ? '99+' : badges[t.id].n}</span>
               )}
             </button>
           ))}

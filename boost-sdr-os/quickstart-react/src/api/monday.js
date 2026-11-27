@@ -1393,6 +1393,17 @@ export async function fetchMissingDataCandidates() {
   return { prospects, opportunities, leads };
 }
 
+// Short-lived shared copy for the nav badge, so counting does not re-read four boards on every tab
+// switch. The Missing Data tab itself still reads fresh, so it never shows already-fixed items.
+let _missingCache = null;
+export function fetchMissingDataCounted({ maxAgeMs = 3 * 60 * 1000 } = {}) {
+  if (_missingCache && Date.now() - _missingCache.at < maxAgeMs) return _missingCache.promise;
+  const promise = fetchMissingDataCandidates();
+  _missingCache = { at: Date.now(), promise };
+  promise.catch(() => { _missingCache = null; });
+  return promise;
+}
+
 // ── Generic item create (My Work "+ New" for leads and prospects) ──
 // Returns the same shape the My Work lists hold, so the new item can be
 // dropped straight into its list and opened in the sidebar.
