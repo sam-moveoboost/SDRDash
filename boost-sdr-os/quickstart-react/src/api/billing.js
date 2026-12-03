@@ -1,6 +1,6 @@
 import { SERVER_URL, sessionToken } from './coaching';
 import {
-  gql, BOARDS, fetchBoardColumns, paginateQuery, setRelation, uploadFileToColumn, idbGet, idbSet,
+  gql, BOARDS, fetchBoardColumns, paginateQuery, setRelation, idbGet, idbSet,
 } from './monday';
 import {
   BOOKING_BOARD_ID, BK, OPP, CONTRACT_COLS, GROUP_BY_ENTITY, buildBookingColumnValues,
@@ -242,27 +242,6 @@ export async function fetchBookingInvoices({ userId, maxAgeMs = INVOICE_TTL_MS }
 }
 
 // ── Create invoices (one deal, all rows in one go) ───────────────
-async function attachContract(itemId, assets) {
-  const notes = [];
-  for (const a of assets) {
-    try {
-      let uploaded = false;
-      try {
-        const res = await fetch(a.publicUrl);
-        if (res.ok) uploaded = await uploadFileToColumn(itemId, BK.CONTRACT, await res.blob(), a.name || 'contract');
-      } catch { /* fall through to a link */ }
-      if (!uploaded) {
-        const value = JSON.stringify(JSON.stringify({ files: [{ url: a.url, name: a.name || 'Contract', fileType: 'LINK' }] }));
-        await gql(`mutation { change_column_value(board_id: ${BOOKING_BOARD_ID}, item_id: ${itemId}, column_id: "${BK.CONTRACT}", value: ${value}) { id } }`);
-        notes.push(`${a.name || 'Contract'} attached as a link`);
-      }
-    } catch (e) {
-      notes.push(`Contract not attached (${String(e.message).slice(0, 80)})`);
-    }
-  }
-  return notes;
-}
-
 // Asks our server to copy the deal's signed agreement onto the new invoices. Monday has no copy-file
 // call and the file store does not let a browser download, so this has to happen server-side.
 async function attachContractOnServer(oppId, itemIds) {
@@ -276,6 +255,30 @@ async function attachContractOnServer(oppId, itemIds) {
   try { json = await res.json(); } catch { /* not JSON */ }
   if (!res.ok) throw new Error(json?.message || `server answered ${res.status}`);
   return json;
+}
+
+// Asks the server to copy the signed agreement onto these results and records the outcome on each one.
+// Always asks, even when the browser saw no file: the server reads the deal itself and says why if empty.
+export async function attachContractTo(oppId, created) {
+  for (const r of created) { r.contractFailed = false; r.contractAttached = false; r.notes = (r.notes ?? []).filter(n => !n.startsWith('Contract')); }
+  try {
+    const out = await attachContractOnServer(oppId, created.map(r => r.itemId));
+    for (const r of created) {
+      const mine = out.results?.filter(x => x.itemId === r.itemId) ?? [];
+      if (mine.some(x => x.ok)) r.contractAttached = true;
+      else {
+        r.contractFailed = true;
+        const why = out.reason === 'no_contract' ? 'the opportunity has no contract file in its contract columns' : (mine.find(x => !x.ok)?.error ?? out.reason ?? 'unknown');
+        r.notes.push(`Contract NOT attached (${why}). Use "Retry contract" or attach it by hand.`);
+      }
+    }
+  } catch (e) {
+    for (const r of created) {
+      r.contractFailed = true;
+      r.notes.push(`Contract NOT attached: the server could not be reached or refused (${String(e.message).slice(0, 120)}). Use "Retry contract" or attach it by hand.`);
+    }
+  }
+  return created;
 }
 
 // Creates one Booking item per row, in order. A row that already has `createdId`
@@ -311,8 +314,6 @@ export async function createBookingInvoices({ rows, oppId, bdUserIds, project, e
         try { await setRelation(BOOKING_BOARD_ID, itemId, BK.ACCOUNT_REL, accountIds); }
         catch (e) { notes.push(`Account link failed (${String(e.message).slice(0, 60)})`); }
       }
-      // With a deal to copy from, the server attaches the contract once all rows exist (below).
-      if (contractAssets.length && !oppId) notes.push(...await attachContract(itemId, contractAssets));
       result = { rowId: row.id, ok: true, itemId, notes };
     } catch (e) {
       result = { rowId: row.id, ok: false, error: String(e.message).slice(0, 300), notes: [] };
@@ -321,24 +322,9 @@ export async function createBookingInvoices({ rows, oppId, bdUserIds, project, e
     onRow?.(result);
   }
 
-  if (oppId && contractAssets.length) {
+  if (oppId) {
     const created = results.filter(r => r.ok && r.itemId && !r.skipped);
-    if (created.length) {
-      try {
-        const out = await attachContractOnServer(oppId, created.map(r => r.itemId));
-        for (const r of created) {
-          const hit = out.results?.find(x => x.itemId === r.itemId && x.ok);
-          if (hit) r.contractAttached = true;
-          else r.notes.push(`Contract not attached (${out.results?.find(x => x.itemId === r.itemId && !x.ok)?.error ?? out.reason ?? 'unknown'})`);
-        }
-      } catch (e) {
-        // Fall back to trying from the browser; it usually cannot, so say so plainly.
-        for (const r of created) {
-          r.notes.push(`Contract not attached by the server (${String(e.message).slice(0, 80)})`);
-          r.notes.push(...await attachContract(r.itemId, contractAssets));
-        }
-      }
-    }
+    if (created.length) await attachContractTo(oppId, created);
   }
   return results;
 }

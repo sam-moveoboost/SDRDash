@@ -60,7 +60,7 @@ test('an admin may attach for any deal', async () => {
   assert.equal(api.uploads.length, 1);
 });
 
-test('skips invoices that are old, on another board or another project', async () => {
+test('skips invoices that are old or on another board', async () => {
   const api = fakeApi({
     fetchBookingItems: async () => [
       { id: '5', boardId: BOOKING, createdAt: old, project: 'Acme - PS' },
@@ -70,9 +70,9 @@ test('skips invoices that are old, on another board or another project', async (
     ],
   });
   const { json } = await post(api, OWNER, { oppId: '9', itemIds: ['5', '6', '7', '8'] });
-  assert.equal(json.attached, 1);
-  assert.deepEqual(api.uploads, [['8', 'signed.pdf']]);
-  assert.equal(json.results.filter((r) => !r.ok).length, 3);
+  assert.equal(json.attached, 2);
+  assert.deepEqual(api.uploads, [['7', 'signed.pdf'], ['8', 'signed.pdf']]);
+  assert.equal(json.results.filter((r) => !r.ok).length, 2);
 });
 
 test('reports a deal with no contract and rejects bad input', async () => {

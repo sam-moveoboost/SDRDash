@@ -37,7 +37,6 @@ function createBillingRouter(deps = {}, { auth = requireViewer, now = () => Date
         const item = items.find((i) => i.id === id);
         if (!item || item.boardId !== api.BOOKING_BOARD) results.push({ itemId: id, ok: false, error: 'not a Booking board invoice' });
         else if (now() - Date.parse(item.createdAt) > FRESH_MS) results.push({ itemId: id, ok: false, error: 'invoice is not new' });
-        else if (item.project.trim().toLowerCase() !== opp.name.trim().toLowerCase()) results.push({ itemId: id, ok: false, error: 'invoice is for a different project' });
         else eligible.push(item);
       }
 

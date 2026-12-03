@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { fetchOpportunityBillingSource, fetchProjectInvoices, createBookingInvoices } from '../../api/billing';
+import { fetchOpportunityBillingSource, fetchProjectInvoices, createBookingInvoices, attachContractTo } from '../../api/billing';
 import {
   buildDraft, defaultPaymentPlan, validateRow, findDuplicates, parseNum, round2, deriveValue,
-  formatAmount, applyExtraDefaults, sourceFromProject, groupInvoicesByProject, deriveClient, EXTRA_KINDS, MAX_PAYMENTS, FIELD_LABEL, NEW_STATUS,
+  formatAmount, syncRowName, applyExtraDefaults, sourceFromProject, groupInvoicesByProject, deriveClient, EXTRA_KINDS, MAX_PAYMENTS, FIELD_LABEL, NEW_STATUS,
 } from '../../utils/billing';
 import { sortAlpha } from '../../utils/sortOptions';
 
@@ -145,6 +145,15 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
     }
   }
 
+  async function retryContract() {
+    setCreating(true);
+    try {
+      const todo = results.filter(r => r.ok && r.itemId && r.contractFailed);
+      await attachContractTo(source.id, todo);
+      setResults(prev => prev.map(r => todo.find(t => t.rowId === r.rowId) ?? r));
+    } finally { setCreating(false); }
+  }
+
   if (error) {
     return (
       <Shell onClose={onClose} title="Billing">
@@ -158,6 +167,7 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
 
   const allDone = results && results.every(r => r.ok);
   const failed = results?.filter(r => !r.ok) ?? [];
+  const canRetryContract = !source.fromBoard && results?.some(r => r.ok && r.contractFailed);
 
   return (
     <Shell onClose={onClose} title={mode === 'extra' ? `Add invoice · ${source.name}` : `Billing for ${source.name}`}>
@@ -268,7 +278,7 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
                   <Select value={r.entity} options={meta.entityOptions} onChange={v => setRow(r.id, { entity: v })} invalid={bad('entity')} />
                 </Field>
                 <Field label="Currency" required className="col-span-2 max-[900px]:col-span-4">
-                  <Select value={r.currency} options={meta.currencyOptions} onChange={v => setRow(r.id, { currency: v })} invalid={bad('currency')} />
+                  <Select value={r.currency} options={meta.currencyOptions} onChange={v => setRow(r.id, { currency: v, name: syncRowName(r.name, { percent: r.percent, amount: r.amount, currency: v }) })} invalid={bad('currency')} />
                 </Field>
 
                 {rows.length > 1 && mode === 'new' && (
@@ -277,14 +287,21 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
                       type="number" min="0" max="100" value={r.percent}
                       onChange={e => {
                         const pct = e.target.value;
-                        setRow(r.id, { percent: pct, ...(dealValue && pct !== '' ? { amount: round2((dealValue * parseFloat(pct)) / 100) } : {}) });
+                        const amount = dealValue && pct !== '' ? round2((dealValue * parseFloat(pct)) / 100) : r.amount;
+                        setRow(r.id, { percent: pct, amount, name: syncRowName(r.name, { percent: pct, amount, currency: r.currency }) });
                       }}
                       className={cls(false)}
                     />
                   </Field>
                 )}
                 <Field label={`Amount (${r.currency || 'currency'})`} required className="col-span-3 max-[900px]:col-span-4">
-                  <input type="number" value={r.amount} onChange={e => setRow(r.id, { amount: e.target.value })} className={cls(bad('amount'))} />
+                  <input type="number" value={r.amount} onChange={e => {
+                    const amount = e.target.value;
+                    // In a multi-payment plan the share follows the amount, and the name follows both.
+                    const percent = mode === 'new' && rows.length > 1 && dealValue && parseNum(amount) !== null
+                      ? round2((parseNum(amount) / dealValue) * 100) : r.percent;
+                    setRow(r.id, { amount, percent, name: syncRowName(r.name, { percent, amount, currency: r.currency }) });
+                  }} className={cls(bad('amount'))} />
                 </Field>
                 <Field label="Invoice description" required className={rows.length > 1 && mode === 'new' ? 'col-span-7 max-[900px]:col-span-12' : 'col-span-9 max-[900px]:col-span-12'}>
                   <textarea
@@ -296,7 +313,7 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
                 </Field>
               </div>
               {res && !res.ok && <p className="text-[12px] text-red mt-2">{res.error}</p>}
-              {res?.notes?.length > 0 && <p className="text-[12px] text-amber-ink mt-2">{res.notes.join(' · ')}</p>}
+              {res?.notes?.length > 0 && <p className={`text-[12px] mt-2 ${res.contractFailed ? 'text-red font-semibold' : 'text-amber-ink'}`}>{res.notes.join(' · ')}</p>}
             </div>
           );
         })}
@@ -328,6 +345,12 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
         <p className="text-[12px] text-muted flex-1">
           {`This creates ${rows.filter(r => !r.createdId).length} item${rows.length === 1 ? '' : 's'} on the Booking board for finance to review.`}
         </p>
+        {canRetryContract && (
+          <button onClick={retryContract} disabled={creating}
+            className="px-4 py-2.5 rounded-full text-[13px] font-semibold text-navy bg-pale border-0 cursor-pointer disabled:opacity-60">
+            {creating ? 'Working…' : 'Retry contract'}
+          </button>
+        )}
         {allDone ? (
           <button onClick={onClose} className="px-5 py-2.5 rounded-full text-[13px] font-semibold text-white bg-emerald border-0 cursor-pointer">Done</button>
         ) : (
