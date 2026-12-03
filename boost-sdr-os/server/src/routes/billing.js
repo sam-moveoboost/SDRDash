@@ -15,6 +15,32 @@ function createBillingRouter(deps = {}, { auth = requireViewer, now = () => Date
   const router = express.Router();
   router.use(auth);
 
+  // Hands the deal's contract file(s) to the dashboard so it can hold them and show them before posting.
+  router.post('/get-contract', express.json(), async (req, res) => {
+    const { oppId } = req.body ?? {};
+    if (!ID.test(String(oppId ?? ''))) return res.status(400).json({ error: 'bad_request', message: 'Send a deal id.' });
+    try {
+      const opp = await api.fetchOpportunity(String(oppId));
+      if (!opp) return res.status(404).json({ error: 'not_found', message: 'That opportunity was not found.' });
+      if (!req.viewer.isAdmin && !opp.ownerIds.includes(req.viewer.userId)) {
+        return res.status(403).json({ error: 'forbidden', message: 'Only the deal owner can fetch its contract.' });
+      }
+      if (!opp.assets.length) return res.json({ ok: true, files: [], reason: 'no_contract' });
+      const files = [];
+      let total = 0;
+      for (const asset of opp.assets.slice(0, 3)) {
+        const buffer = await api.download(asset.publicUrl);
+        total += buffer.length;
+        if (total > 12 * 1024 * 1024) return res.status(413).json({ error: 'too_large', message: 'The contract is too large to fetch here. Upload it by hand.' });
+        files.push({ name: asset.name || 'contract', base64: buffer.toString('base64') });
+      }
+      return res.json({ ok: true, from: opp.label, files });
+    } catch (err) {
+      console.error('[billing/get-contract]', err?.message);
+      return res.status(502).json({ error: 'failed', message: String(err?.message ?? 'Could not fetch the contract.').slice(0, 200) });
+    }
+  });
+
   router.post('/attach-contract', express.json(), async (req, res) => {
     const { oppId, itemIds } = req.body ?? {};
     if (!ID.test(String(oppId ?? '')) || !Array.isArray(itemIds) || !itemIds.length || itemIds.length > MAX_ITEMS

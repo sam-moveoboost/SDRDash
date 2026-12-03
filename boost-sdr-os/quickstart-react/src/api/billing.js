@@ -1,3 +1,4 @@
+import { uploadFileToColumn } from './monday';
 import { SERVER_URL, sessionToken } from './coaching';
 import {
   gql, BOARDS, fetchBoardColumns, paginateQuery, setRelation, idbGet, idbSet,
@@ -257,6 +258,37 @@ async function attachContractOnServer(oppId, itemIds) {
   return json;
 }
 
+// Step one of billing: fetch the deal's contract through our server and hold it in the browser as File objects.
+export async function fetchContractFiles(oppId) {
+  const token = await sessionToken();
+  const res = await fetch(`${SERVER_URL}/billing/get-contract`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ oppId }),
+  });
+  let json = null;
+  try { json = await res.json(); } catch { /* not JSON */ }
+  if (!res.ok) throw new Error(json?.message || `server answered ${res.status}`);
+  if (!json.files?.length) throw new Error('the opportunity has no contract file in its contract columns');
+  return json.files.map(f => {
+    const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
+    return new File([bytes], f.name, { type: f.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream' });
+  });
+}
+
+// Posts held files straight onto each created invoice from the browser. Falls back to the server copy if that fails.
+export async function postHeldContract(oppId, created, files) {
+  for (const r of created) { r.contractFailed = false; r.contractAttached = false; r.notes = (r.notes ?? []).filter(n => !n.startsWith('Contract')); }
+  const failed = [];
+  for (const r of created) {
+    try { for (const f of files) { if (!(await uploadFileToColumn(r.itemId, BK.CONTRACT, f, f.name))) throw new Error('no direct monday access'); } r.contractAttached = true; }
+    catch (e) { r.contractFailed = true; failed.push([r, e]); }
+  }
+  if (failed.length && oppId) await attachContractTo(oppId, failed.map(([r]) => r));
+  else for (const [r, e] of failed) r.notes.push(`Contract NOT attached (${String(e.message).slice(0, 100)}). Use "Retry contract" or attach it by hand.`);
+  return created;
+}
+
 // Asks the server to copy the signed agreement onto these results and records the outcome on each one.
 // Always asks, even when the browser saw no file: the server reads the deal itself and says why if empty.
 export async function attachContractTo(oppId, created) {
@@ -283,7 +315,7 @@ export async function attachContractTo(oppId, created) {
 
 // Creates one Booking item per row, in order. A row that already has `createdId`
 // is skipped, so retrying after a partial failure never doubles anything up.
-export async function createBookingInvoices({ rows, oppId, bdUserIds, project, email, client, accountIds = [], contractAssets = [], onRow }) {
+export async function createBookingInvoices({ rows, oppId, heldFiles = [], bdUserIds, project, email, client, accountIds = [], contractAssets = [], onRow }) {
   const results = [];
   for (const row of rows) {
     if (row.createdId) { results.push({ rowId: row.id, ok: true, itemId: row.createdId, skipped: true, notes: [] }); continue; }
@@ -324,7 +356,7 @@ export async function createBookingInvoices({ rows, oppId, bdUserIds, project, e
 
   if (oppId) {
     const created = results.filter(r => r.ok && r.itemId && !r.skipped);
-    if (created.length) await attachContractTo(oppId, created);
+    if (created.length) await (heldFiles.length ? postHeldContract(oppId, created, heldFiles) : attachContractTo(oppId, created));
   }
   return results;
 }
