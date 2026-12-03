@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { fetchOpportunityBillingSource, fetchProjectInvoices, createBookingInvoices, attachContractTo } from '../../api/billing';
+import { fetchOpportunityBillingSource, fetchProjectInvoices, createBookingInvoices, attachContractTo, fetchContractFiles, postHeldContract } from '../../api/billing';
 import {
   buildDraft, defaultPaymentPlan, validateRow, findDuplicates, parseNum, round2, deriveValue,
   formatAmount, syncRowName, applyExtraDefaults, sourceFromProject, groupInvoicesByProject, deriveClient, EXTRA_KINDS, MAX_PAYMENTS, FIELD_LABEL, NEW_STATUS,
@@ -44,6 +44,8 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
   const [creating, setCreating] = useState(false);
   const [results, setResults] = useState(null);
   const [kind, setKind] = useState('expenses'); // extra mode only
+  const [held, setHeld] = useState([]);             // contract files held in the app, posted onto every invoice
+  const [getState, setGetState] = useState({ status: 'idle', error: '' });
   const [client, setClient] = useState('');      // Client dropdown label, shared by every row
 
   // Existing lines on the board: for a board project this is the project's full invoice list (every rep).
@@ -125,6 +127,21 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
   const bdIds = source?.ownerIds?.length ? source.ownerIds : (user?.id ? [String(user.id)] : []);
   const bdFallback = source && !source.ownerIds.length;
 
+  async function getContract() {
+    setGetState({ status: 'loading', error: '' });
+    try { setHeld(await fetchContractFiles(source.id)); setGetState({ status: 'got', error: '' }); }
+    catch (e) { setGetState({ status: 'error', error: String(e.message).slice(0, 160) }); }
+  }
+  function pickFile(e) {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length) { setHeld(files); setGetState({ status: 'got', error: '' }); }
+    e.target.value = '';
+  }
+  useEffect(() => {
+    if (source && !source.fromBoard && getState.status === 'idle') getContract();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source]);
+
   async function handleCreate() {
     setAttempted(true);
     if (invalidCount > 0 || !client.trim()) return;
@@ -132,7 +149,7 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
     try {
       const res = await createBookingInvoices({
         rows, oppId: source.fromBoard ? null : source.id, bdUserIds: bdIds, project: source.name, email: source.email, client: client.trim(),
-        accountIds: source.accountIds, contractAssets: source.contract.assets,
+        accountIds: source.accountIds, heldFiles: held,
       });
       setResults(res);
       setRows(prev => prev.map(r => {
@@ -149,7 +166,7 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
     setCreating(true);
     try {
       const todo = results.filter(r => r.ok && r.itemId && r.contractFailed);
-      await attachContractTo(source.id, todo);
+      await (held.length ? postHeldContract(source.id, todo, held) : attachContractTo(source.id, todo));
       setResults(prev => prev.map(r => todo.find(t => t.rowId === r.rowId) ?? r));
     } finally { setCreating(false); }
   }
@@ -191,6 +208,24 @@ export default function InvoiceBuilder({ oppId, project, mode, user, meta, bille
           warn={!source.contract.assets.length}
         />
       </div>
+      )}
+
+      {!source.fromBoard && (
+        <div className={`mb-4 border rounded-xl px-3.5 py-3 flex items-center gap-3 flex-wrap ${held.length ? 'border-emerald bg-white' : 'border-amber bg-amber-soft'}`}>
+          <div className="flex-1 min-w-[220px] text-[13px]">
+            <div className="font-semibold text-navy">Signed contract</div>
+            {getState.status === 'loading' && <div className="text-muted">Getting the contract from the opportunity…</div>}
+            {held.length > 0 && <div className="text-emerald font-semibold">Contract got ✓ {held.map(f => `${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`).join(', ')}. It will be posted onto every invoice.</div>}
+            {getState.status === 'error' && !held.length && <div className="text-amber-ink">Could not get it automatically: {getState.error}. Upload the file instead.</div>}
+          </div>
+          <button onClick={getContract} disabled={getState.status === 'loading'} className="px-4 py-2 rounded-full text-[12.5px] font-semibold text-navy bg-pale border-0 cursor-pointer disabled:opacity-60">
+            {held.length ? 'Get again' : 'Get contract'}
+          </button>
+          <label className="px-4 py-2 rounded-full text-[12.5px] font-semibold text-navy bg-pale cursor-pointer">
+            Upload a file
+            <input type="file" className="hidden" onChange={pickFile} />
+          </label>
+        </div>
       )}
 
       {bdFallback && <Warn>This project has no BD owner, so the invoices will be assigned to you.</Warn>}

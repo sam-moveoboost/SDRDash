@@ -23,13 +23,13 @@ function fakeApi(over = {}) {
   return api;
 }
 
-async function post(api, viewer, body) {
+async function post(api, viewer, body, path = 'attach-contract') {
   const app = express();
   app.use('/billing', createBillingRouter({ api }, { auth: (req, _res, next) => { req.viewer = viewer; next(); } }));
   const server = http.createServer(app);
   await new Promise((r) => server.listen(0, r));
   try {
-    const res = await fetch(`http://127.0.0.1:${server.address().port}/billing/attach-contract`, {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/billing/${path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     return { status: res.status, json: await res.json() };
@@ -87,4 +87,13 @@ test('a failed upload is reported per invoice, not thrown', async () => {
   const { json } = await post(api, OWNER, { oppId: '9', itemIds: ['5', '6'] });
   assert.equal(json.attached, 1);
   assert.equal(json.results.find((r) => r.itemId === '6').ok, false);
+});
+
+test('get-contract returns the file for the owner, and refuses others', async () => {
+  const ok = await post(fakeApi(), OWNER, { oppId: '9' }, 'get-contract');
+  assert.equal(ok.json.files[0].name, 'signed.pdf');
+  assert.equal(Buffer.from(ok.json.files[0].base64, 'base64').toString(), 'pdf');
+  assert.equal((await post(fakeApi(), { userId: '222', isAdmin: false }, { oppId: '9' }, 'get-contract')).status, 403);
+  const none = fakeApi({ fetchOpportunity: async () => ({ name: 'A', ownerIds: ['111'], label: '', assets: [] }) });
+  assert.equal((await post(none, OWNER, { oppId: '9' }, 'get-contract')).json.reason, 'no_contract');
 });
