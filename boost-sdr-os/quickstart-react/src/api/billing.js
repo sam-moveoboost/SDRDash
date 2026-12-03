@@ -257,6 +257,30 @@ async function attachContractOnServer(oppId, itemIds) {
   return json;
 }
 
+// Asks the server to copy the signed agreement onto these results and records the outcome on each one.
+// Always asks, even when the browser saw no file: the server reads the deal itself and says why if empty.
+export async function attachContractTo(oppId, created) {
+  for (const r of created) { r.contractFailed = false; r.contractAttached = false; r.notes = (r.notes ?? []).filter(n => !n.startsWith('Contract')); }
+  try {
+    const out = await attachContractOnServer(oppId, created.map(r => r.itemId));
+    for (const r of created) {
+      const mine = out.results?.filter(x => x.itemId === r.itemId) ?? [];
+      if (mine.some(x => x.ok)) r.contractAttached = true;
+      else {
+        r.contractFailed = true;
+        const why = out.reason === 'no_contract' ? 'the opportunity has no contract file in its contract columns' : (mine.find(x => !x.ok)?.error ?? out.reason ?? 'unknown');
+        r.notes.push(`Contract NOT attached (${why}). Use "Retry contract" or attach it by hand.`);
+      }
+    }
+  } catch (e) {
+    for (const r of created) {
+      r.contractFailed = true;
+      r.notes.push(`Contract NOT attached: the server could not be reached or refused (${String(e.message).slice(0, 120)}). Use "Retry contract" or attach it by hand.`);
+    }
+  }
+  return created;
+}
+
 // Creates one Booking item per row, in order. A row that already has `createdId`
 // is skipped, so retrying after a partial failure never doubles anything up.
 export async function createBookingInvoices({ rows, oppId, bdUserIds, project, email, client, accountIds = [], contractAssets = [], onRow }) {
@@ -298,27 +322,9 @@ export async function createBookingInvoices({ rows, oppId, bdUserIds, project, e
     onRow?.(result);
   }
 
-  if (oppId && contractAssets.length) {
+  if (oppId) {
     const created = results.filter(r => r.ok && r.itemId && !r.skipped);
-    if (created.length) {
-      try {
-        const out = await attachContractOnServer(oppId, created.map(r => r.itemId));
-        for (const r of created) {
-          const hit = out.results?.find(x => x.itemId === r.itemId && x.ok);
-          if (hit) r.contractAttached = true;
-          else {
-            r.contractFailed = true;
-            r.notes.push(`Contract NOT attached (${out.results?.find(x => x.itemId === r.itemId && !x.ok)?.error ?? out.reason ?? 'unknown'}). Attach it from the opportunity by hand.`);
-          }
-        }
-      } catch (e) {
-        // No browser fallback: a link to a protected file opens blank, which is worse than saying it failed.
-        for (const r of created) {
-          r.contractFailed = true;
-          r.notes.push(`Contract NOT attached: the server could not be reached or refused (${String(e.message).slice(0, 120)}). Attach it from the opportunity by hand.`);
-        }
-      }
-    }
+    if (created.length) await attachContractTo(oppId, created);
   }
   return results;
 }
