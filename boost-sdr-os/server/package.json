@@ -6,7 +6,7 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/coaching.test.js"
+    "test": "node --test test/coaching.test.js test/billing.test.js"
   },
   "dependencies": {
     "@mondaycom/apps-sdk": "^3.3.2",
