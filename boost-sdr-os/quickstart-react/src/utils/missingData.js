@@ -22,6 +22,7 @@
 // Date, SDR on leads or opportunities.
 
 import { LEAD_COLS } from '../api/monday';
+import { ukToday } from './ukDate';
 
 export const MISSING_BOARDS = { PROSPECT: 'prospect', LEAD: 'lead', OPP: 'opportunity' };
 
@@ -88,12 +89,7 @@ function filled(item, field) {
   return text(item, field.id) !== '';
 }
 
-// Today's date in the UK as YYYY-MM-DD (dates compare as strings)
-export function ukToday(now = Date.now()) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date(now));
-}
+export { ukToday };
 
 export function passedDatesCount(today) {
   return today >= PASSED_DATES_COUNT_FROM;
