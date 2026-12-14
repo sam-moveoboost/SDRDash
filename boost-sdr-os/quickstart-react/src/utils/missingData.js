@@ -10,11 +10,19 @@
 //   the last 90 days (their Company / Source feed Scoreboard credit).
 //   Owner = SDR, or the Bizdev when no SDR is set.
 // Opportunities: every open UK deal (Stage not Won/Lost). Owner = Bizdev.
+//   Value: PS deals need PS Value and Transaction Currency; every other type
+//   needs ARR in USD. While Type of Deal is empty the value is flagged as not
+//   yet captured (a flag, not an extra missing field).
+//   Passed dates: Expected Close Date or Next Step Date before today (UK time)
+//   are flagged, except when Stage is Won, Lost or On hold. Until
+//   PASSED_DATES_COUNT_FROM this is a warning only; from that date each passed
+//   date counts as a field to fix (in the tab and the nav badge).
 // Deliberately not checked (agreed as nice-to-have or automated): Industry,
 // Job Title, Unqualified reason, Qualified Date, Reason for lost, Actual Close
 // Date, SDR on leads or opportunities.
 
 import { LEAD_COLS } from '../api/monday';
+import { ukToday } from './ukDate';
 
 export const MISSING_BOARDS = { PROSPECT: 'prospect', LEAD: 'lead', OPP: 'opportunity' };
 
@@ -23,6 +31,14 @@ const PROSPECT_UNWORKED_STATUSES = new Set(['New Prospect', 'Not Relevant', ''])
 const LEAD_CLOSED_STATUSES = new Set(['Duplicate', 'Lead Unqualified', 'Not Interested']);
 const LEAD_QUALIFIED_STATUSES = new Set(['Qualified Opportunity', 'Qualifed Lead No Opp', 'Qualified']);
 const QUALIFIED_LOOKBACK_DAYS = 90;
+
+// The first UK day on which a passed date counts towards the missing totals
+// and the nav badge. Before it, passed dates show as a warning only.
+export const PASSED_DATES_COUNT_FROM = '2027-01-08';
+
+const OPP_STAGE = 'color_mkz28c27';
+// Stages where a date in the past is expected, so it is not flagged
+const PASSED_DATE_EXEMPT_STAGES = new Set(['won', 'lost', 'on hold']);
 
 // Field editors: type drives both the input and how the value is saved.
 const F = {
@@ -50,6 +66,9 @@ const F = {
   oppConversion:{ id: 'color_mkza93q9', label: 'Conversion Activity', type: 'status' },
 };
 
+// The opportunity fields the sidebar treats specially
+export const OPP_FIELDS = { dealType: F.dealType, closeDate: F.closeDate, nextStepDate: F.nextStepDate };
+
 function cv(item, id) {
   return item.column_values?.find(c => c.id === id);
 }
@@ -70,7 +89,49 @@ function filled(item, field) {
   return text(item, field.id) !== '';
 }
 
+export { ukToday };
+
+export function passedDatesCount(today) {
+  return today >= PASSED_DATES_COUNT_FROM;
+}
+
+function dateOf(item, id) {
+  try {
+    const d = JSON.parse(cv(item, id)?.value ?? 'null')?.date;
+    if (d) return String(d).slice(0, 10);
+  } catch { /* fall back to the text */ }
+  const t = text(item, id).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : '';
+}
+
 // ── Opportunities ─────────────────────────────────────────────────
+// The value fields a deal type needs
+export function valueFieldsForType(type) {
+  if (!type) return [];
+  return type === 'PS' ? [F.psValue, F.currency] : [F.arrValue];
+}
+
+// The value fields a type needs that the item does not have yet. The
+// sidebar uses this to reveal them as soon as a type is chosen.
+export function emptyValueFields(item, type) {
+  return valueFieldsForType(type).filter(f => !filled(item, f));
+}
+
+// Type of Deal is empty and no value has been captured yet
+function valuePending(item) {
+  if (text(item, F.dealType.id)) return false;
+  return !filled(item, F.arrValue) && !filled(item, F.psValue);
+}
+
+// [{ field, date }] for each date that is before today, UK time
+function oppPassedDates(item, today) {
+  const stage = text(item, OPP_STAGE).toLowerCase();
+  if (PASSED_DATE_EXEMPT_STAGES.has(stage)) return [];
+  return [F.closeDate, F.nextStepDate]
+    .map(field => ({ field, date: dateOf(item, field.id) }))
+    .filter(p => p.date && p.date < today);
+}
+
 function oppMissing(item) {
   const missing = [];
   const need = f => { if (!filled(item, f)) missing.push(f); };
@@ -80,9 +141,7 @@ function oppMissing(item) {
   need(F.dealType);
   // Value depends on the deal type: PS deals carry PS Value in their own
   // currency (so currency is needed to convert it); everything else is ARR.
-  const type = text(item, F.dealType.id);
-  if (type === 'PS') { need(F.psValue); need(F.currency); }
-  else if (type) need(F.arrValue);
+  valueFieldsForType(text(item, F.dealType.id)).forEach(need);
   need(F.nextStep);
   need(F.nextStepDate);
   // A linked Contact item also counts as having a main contact
@@ -142,7 +201,7 @@ export const STATUS_COLUMN = {
 export function inScope(item, board, now = Date.now()) {
   if (board === MISSING_BOARDS.PROSPECT) return prospectInScope(item);
   if (board === MISSING_BOARDS.LEAD) return leadInScope(item, now);
-  return !['Won', 'Lost'].includes(text(item, 'color_mkz28c27'));
+  return !['Won', 'Lost'].includes(text(item, OPP_STAGE));
 }
 
 export function missingFields(item, board) {
@@ -157,20 +216,60 @@ export function ownerIds(item, board) {
   return sdr.length ? sdr : peopleIds(item, LEAD_COLS.BIZDEV);
 }
 
-// Returns [{ item, board, missing, owners }] for every record with a gap.
+// The list entry for one record, or null when it is out of scope or has
+// nothing to flag. Shape:
+//   missing       empty fields
+//   passed        [{ field, date }] dates before today (opportunities only)
+//   valuePending  Type of Deal empty, so the value cannot be captured yet
+//   count         what this record adds to the totals: missing fields, plus
+//                 passed dates once PASSED_DATES_COUNT_FROM is reached
+export function missingEntry(item, board, now = Date.now()) {
+  if (!inScope(item, board, now)) return null;
+  const isOpp = board === MISSING_BOARDS.OPP;
+  const today = ukToday(now);
+  const missing = missingFields(item, board);
+  const passed = isOpp ? oppPassedDates(item, today) : [];
+  const count = missing.length + (passedDatesCount(today) ? passed.length : 0);
+  if (!missing.length && !passed.length) return null;
+  return {
+    item, board, missing, passed, count,
+    valuePending: isOpp && valuePending(item),
+    owners: ownerIds(item, board),
+  };
+}
+
+// Returns one entry (see missingEntry) for every record with something to fix.
 export function buildMissingList({ prospects = [], leads, opportunities }, now = Date.now()) {
+  return [
+    ...prospects.map(item => missingEntry(item, MISSING_BOARDS.PROSPECT, now)),
+    ...opportunities.map(item => missingEntry(item, MISSING_BOARDS.OPP, now)),
+    ...leads.map(item => missingEntry(item, MISSING_BOARDS.LEAD, now)),
+  ].filter(Boolean);
+}
+
+// The fields the sidebar edits and saves for an entry, in display order:
+// the missing fields, with the value fields for a Type of Deal chosen but not
+// yet saved placed straight after it, then the passed dates. Values typed into
+// a field that is no longer in this list (say PS Value, after switching the
+// choice from PS to another type) are never written.
+export function editableFields(entry, chosenType = '') {
   const out = [];
-  prospects.filter(prospectInScope).forEach(item => {
-    const missing = prospectMissing(item);
-    if (missing.length) out.push({ item, board: MISSING_BOARDS.PROSPECT, missing, owners: ownerIds(item, MISSING_BOARDS.PROSPECT) });
+  entry.missing.forEach(f => {
+    out.push(f);
+    if (f.id === F.dealType.id && chosenType) {
+      emptyValueFields(entry.item, chosenType).forEach(v => { if (!out.includes(v)) out.push(v); });
+    }
   });
-  opportunities.filter(item => inScope(item, MISSING_BOARDS.OPP)).forEach(item => {
-    const missing = oppMissing(item);
-    if (missing.length) out.push({ item, board: MISSING_BOARDS.OPP, missing, owners: ownerIds(item, MISSING_BOARDS.OPP) });
-  });
-  leads.filter(item => leadInScope(item, now)).forEach(item => {
-    const missing = leadMissing(item);
-    if (missing.length) out.push({ item, board: MISSING_BOARDS.LEAD, missing, owners: ownerIds(item, MISSING_BOARDS.LEAD) });
+  (entry.passed ?? []).forEach(p => { if (!out.includes(p.field)) out.push(p.field); });
+  return out;
+}
+
+// { columnId: value } for the given fields that have something typed in
+export function valuesToSave(fields, values) {
+  const out = {};
+  fields.forEach(f => {
+    const v = values[f.id];
+    if (v !== undefined && String(v).trim() !== '') out[f.id] = v;
   });
   return out;
 }

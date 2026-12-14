@@ -5,6 +5,7 @@ import Scoreboard from './pages/Scoreboard';
 import Workflow from './pages/Workflow';
 import Events from './pages/Events';
 import MissingData from './pages/MissingData';
+import MyBrief from './pages/MyBrief';
 import OpportunityScoreboard from './pages/OpportunityScoreboard';
 import Revenue from './pages/Revenue';
 import Billing from './pages/Billing';
@@ -66,8 +67,9 @@ function AppShell({ tab, setTab, user }) {
           <span className="font-heading text-on-dark/70 text-[13px] font-medium tracking-wide">SDR OS</span>
         </div>
 
-        <nav className="flex gap-1 ml-2">
+        <nav className="flex gap-1 ml-2 min-w-0 overflow-x-auto [scrollbar-width:none]">
           {[
+            { id: 'brief',         label: 'My Brief' },
             { id: 'scoreboard',    label: 'Scoreboard' },
             { id: 'opportunities', label: 'Pipeline' },
             { id: 'revenue',       label: 'Revenue' },
@@ -80,7 +82,7 @@ function AppShell({ tab, setTab, user }) {
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className={`px-4 py-2 rounded-full text-sm font-medium transition-colors duration-150 cursor-pointer border-0 outline-none ${
+              className={`flex-shrink-0 whitespace-nowrap px-3 2xl:px-4 py-2 rounded-full text-sm font-medium transition-colors duration-150 cursor-pointer border-0 outline-none ${
                 tab === t.id
                   ? 'bg-pale text-navy'
                   : 'bg-transparent text-on-dark/70 hover:text-white hover:bg-white/10'
@@ -97,7 +99,7 @@ function AppShell({ tab, setTab, user }) {
           ))}
         </nav>
 
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto flex flex-shrink-0 items-center gap-2.5">
           {/* Region filter */}
           <div className="flex items-center gap-1.5 bg-white/10 border border-white/15 text-white text-sm font-medium pl-3.5 pr-2.5 py-1.5 rounded-full">
             <span className="w-1.5 h-1.5 rounded-full bg-pale" />
@@ -141,6 +143,7 @@ function AppShell({ tab, setTab, user }) {
 
       {/* Page content */}
       <main>
+        {tab === 'brief'         && <MyBrief user={user} />}
         {tab === 'scoreboard'    && <Scoreboard region={region} month={month} />}
         {tab === 'workflow'      && <Workflow   region={region} user={user} />}
         {tab === 'opportunities' && (
