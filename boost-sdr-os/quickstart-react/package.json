@@ -10,7 +10,7 @@
     "init": "mapps init -l",
     "expose": "mapps tunnel:create -p 8301",
     "server": "vite",
-    "test": "react-scripts test",
+    "test": "vitest run",
     "eject": "react-scripts eject",
     "stop": "kill-port 8301 && kill-port 4049 && kill-port 4040"
   },
@@ -46,7 +46,8 @@
     "react-dom": "^18.2.0",
     "sass": "^1.54.8",
     "tailwindcss": "^4.3.2",
-    "vite": "^6.2.2"
+    "vite": "^6.2.2",
+    "vitest": "^3.2.7"
   },
   "type": "module"
 }

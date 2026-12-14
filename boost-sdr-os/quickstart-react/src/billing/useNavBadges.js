@@ -6,7 +6,7 @@ import { buildMissingList } from '../utils/missingData';
 // The numbers shown on the nav tabs: things this person should look at.
 //   billing   PS deals to bill + invoices overdue + lines ready to release (red when something is overdue)
 //   pipeline  my open deals untouched for 14+ days
-//   missing   records I own with gaps to fill
+//   missing   records I own with gaps to fill (passed dates only once they count, see missingData.js)
 // Returns { tabId: { n, title, tone } } for the tabs that have something to show.
 export function useNavBadges(user, tab) {
   const { attention, staleDeals } = useBilling();
@@ -23,7 +23,7 @@ export function useNavBadges(user, tab) {
     const run = () => fetchMissingDataCounted({ maxAgeMs: leftMissing ? 0 : tab === 'missing' ? Infinity : 3 * 60 * 1000 })
       .then(data => {
         if (!live) return;
-        setMissing(buildMissingList(data).filter(e => e.owners.includes(String(user.id))).length);
+        setMissing(buildMissingList(data).filter(e => e.count > 0 && e.owners.includes(String(user.id))).length);
       })
       .catch(() => {});
     const t = setTimeout(run, 2500);

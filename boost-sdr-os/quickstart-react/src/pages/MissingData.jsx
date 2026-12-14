@@ -13,8 +13,14 @@ import ProgressBar from '../components/shared/ProgressBar';
 import UpdatesButton from '../components/shared/UpdatesButton';
 import {
   MISSING_BOARDS,
-  missingFields,
+  missingEntry,
   inScope,
+  OPP_FIELDS,
+  editableFields,
+  valuesToSave,
+  ukToday,
+  passedDatesCount,
+  PASSED_DATES_COUNT_FROM,
   STATUS_COLUMN,
   buildMissingList,
   statusOptions,
@@ -50,6 +56,16 @@ function colText(item, id) {
   return cv?.text || cv?.display_value || '';
 }
 
+// '2026-12-03' → '3 Dec 2026'
+function niceDate(iso) {
+  if (!iso) return '';
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+const PASSED_HELP = 'This date has passed. Set a new date, or move the deal to Won, Lost or On hold.';
+const VALUE_HELP = 'Choose a Type of Deal to add the value. PS needs PS Value and Transaction Currency. Every other type needs ARR in US dollars.';
+const DATE_FIELD_IDS = new Set([OPP_FIELDS.closeDate.id, OPP_FIELDS.nextStepDate.id]);
+
 function inputCls(dirty) {
   return `w-full border rounded-xl px-3 py-2 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-navy focus:border-navy transition-colors ${
     dirty ? 'border-navy bg-pale/30' : 'border-line'
@@ -74,22 +90,42 @@ function MissingCard({ entry, selected, onClick }) {
           <p className="font-semibold text-[13px] text-ink truncate">{entry.item.name}</p>
           <p className="text-[11px] text-muted truncate">{cfg.subtitle(entry.item)}</p>
         </div>
-        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-soft text-red tabular-nums flex-shrink-0">
-          {entry.missing.length} missing
-        </span>
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {entry.passed?.length > 0 && (
+            <span
+              title={entry.passed.map(p => `${p.field.label}: ${niceDate(p.date)}`).join('\n')}
+              className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-soft text-amber-ink"
+            >
+              Date passed
+            </span>
+          )}
+          {entry.missing.length > 0 && (
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-soft text-red tabular-nums">
+              {entry.missing.length} missing
+            </span>
+          )}
+        </div>
       </div>
       <div className="flex flex-wrap gap-1 mt-1.5">
         {shown.map(f => (
           <span key={f.id} className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-canvas text-muted border border-line">{f.label}</span>
         ))}
         {more > 0 && <span className="text-[10.5px] font-semibold px-1.5 py-0.5 text-muted">+{more} more</span>}
+        {entry.valuePending && (
+          <span className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-amber-soft text-amber-ink">Value not captured</span>
+        )}
+        {entry.passed?.map(p => (
+          <span key={`passed-${p.field.id}`} className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-amber-soft/60 text-amber-ink">
+            {p.field.label} {niceDate(p.date)}
+          </span>
+        ))}
       </div>
     </div>
   );
 }
 
 // ── Field editor ──────────────────────────────────────────────────
-function FieldInput({ field, value, onChange, options, users }) {
+function FieldInput({ field, value, onChange, options, users, minDate }) {
   const dirty = value !== undefined && value !== '';
   if (field.type === 'status') {
     return (
@@ -113,7 +149,7 @@ function FieldInput({ field, value, onChange, options, users }) {
       type={type}
       value={value ?? ''}
       placeholder={field.hint ?? ''}
-      min={field.id === 'numeric_mm5pgbax' ? 0 : undefined}
+      min={field.id === 'numeric_mm5pgbax' ? 0 : field.type === 'date' ? minDate : undefined}
       max={field.id === 'numeric_mm5pgbax' ? 100 : undefined}
       onChange={e => onChange(e.target.value)}
       className={inputCls(dirty)}
@@ -139,24 +175,35 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
   })();
   const statusValue = values[statusCol.id] ?? currentStatusIndex;
   const statusChanged = values[statusCol.id] !== undefined && values[statusCol.id] !== currentStatusIndex;
-  const filledCount = Object.entries(values)
-    .filter(([id, v]) => id !== statusCol.id && v !== undefined && String(v).trim() !== '').length
-    + (statusChanged ? 1 : 0);
+
+  // Type of Deal chosen here but not saved yet: reveal the value fields it needs
+  const typeId = OPP_FIELDS.dealType.id;
+  const chosenType = values[typeId] ? (optionsFor(typeId).find(o => String(o.index) === values[typeId])?.label ?? '') : '';
+  const fields = editableFields(entry, chosenType);
+  const passedIds = new Set((entry.passed ?? []).map(p => p.field.id));
+  const missingShown = fields.filter(f => !passedIds.has(f.id));
+  const revealedIds = new Set(missingShown.filter(f => !entry.missing.includes(f)).map(f => f.id));
+  const today = ukToday();
+  const toSave = valuesToSave(fields, values);
+  const filledCount = Object.keys(toSave).length + (statusChanged ? 1 : 0);
 
   async function handleSave() {
     const cv = {};
-    entry.missing.forEach(f => {
-      const v = values[f.id];
-      if (v === undefined || String(v).trim() === '') return;
+    fields.forEach(f => {
+      if (!(f.id in toSave)) return;
+      const v = toSave[f.id];
       // Status columns are saved by index (see statusOptions)
       cv[f.id] = f.type === 'status' ? { index: Number(v) } : buildColumnValue(f.type, v);
     });
     if (statusChanged) cv[statusCol.id] = { index: Number(values[statusCol.id]) };
     if (!Object.keys(cv).length) return;
-    if (values.numeric_mm5pgbax !== undefined) {
-      const n = Number(values.numeric_mm5pgbax);
+    if (toSave.numeric_mm5pgbax !== undefined) {
+      const n = Number(toSave.numeric_mm5pgbax);
       if (!(n >= 0 && n <= 100)) { setError('Win Probability must be between 0 and 100'); return; }
     }
+    // A new close or next step date must be today or later, or it is flagged again straight away
+    const pastDate = fields.find(f => DATE_FIELD_IDS.has(f.id) && toSave[f.id] && toSave[f.id] < today);
+    if (pastDate) { setError(`${pastDate.label} must be today or later`); return; }
     setSaving(true);
     setError('');
     try {
@@ -215,11 +262,41 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
             {sortAlpha(optionsFor(statusCol.id), o => o.label).map(o => <option key={o.index} value={String(o.index)}>{o.label}</option>)}
           </select>
         </div>
-        <p className="text-[10.5px] font-bold uppercase tracking-wider text-muted">
-          Missing · {entry.missing.length} field{entry.missing.length !== 1 ? 's' : ''}
-        </p>
-        {entry.missing.map(f => (
-          <div key={f.id}>
+        {entry.passed?.length > 0 && (
+          <div className="rounded-xl border border-amber/40 bg-amber-soft/40 px-3.5 py-3 space-y-3">
+            <div>
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-amber-ink">
+                Date passed · {entry.passed.length} date{entry.passed.length !== 1 ? 's' : ''}
+              </p>
+              <p className="text-[12px] text-ink mt-1">{PASSED_HELP}</p>
+              {!passedDatesCount(today) && (
+                <p className="text-[11px] text-muted mt-1">
+                  A warning for now. From {niceDate(PASSED_DATES_COUNT_FROM)} passed dates count as missing data.
+                </p>
+              )}
+            </div>
+            {entry.passed.map(p => (
+              <div key={p.field.id}>
+                <label className="text-[10.5px] font-bold uppercase tracking-wider text-muted block mb-1">
+                  {p.field.label} <span className="normal-case tracking-normal font-semibold text-amber-ink">· was {niceDate(p.date)}</span>
+                </label>
+                <FieldInput
+                  field={p.field}
+                  value={values[p.field.id]}
+                  onChange={v => setValues(prev => ({ ...prev, [p.field.id]: v }))}
+                  minDate={today}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+        {missingShown.length > 0 && (
+          <p className="text-[10.5px] font-bold uppercase tracking-wider text-muted">
+            Missing · {entry.missing.length} field{entry.missing.length !== 1 ? 's' : ''}
+          </p>
+        )}
+        {missingShown.map(f => (
+          <div key={f.id} className={revealedIds.has(f.id) ? 'pl-3 border-l-2 border-emerald/40' : ''}>
             <label className="text-[10.5px] font-bold uppercase tracking-wider text-muted block mb-1">{f.label}</label>
             <FieldInput
               field={f}
@@ -227,10 +304,16 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
               onChange={v => setValues(prev => ({ ...prev, [f.id]: v }))}
               options={f.type === 'status' ? optionsFor(f.id) : []}
               users={users}
+              minDate={DATE_FIELD_IDS.has(f.id) ? today : undefined}
             />
+            {f.id === typeId && entry.valuePending && !chosenType && (
+              <p className="text-[11.5px] text-amber-ink bg-amber-soft/50 rounded-lg px-2.5 py-1.5 mt-1.5">
+                <span className="font-semibold">Value not captured yet.</span> {VALUE_HELP}
+              </p>
+            )}
           </div>
         ))}
-        <p className="text-[11.5px] text-muted pt-1">You can save some fields now and come back for the rest. The record leaves this list once everything is filled in.</p>
+        <p className="text-[11.5px] text-muted pt-1">You can save some fields now and come back for the rest. The record leaves this list once everything is filled in{entry.board === MISSING_BOARDS.OPP ? ' and no date has passed' : ''}.</p>
       </div>
 
       <div className="px-5 py-4 border-t border-line flex-shrink-0">
@@ -293,11 +376,13 @@ export default function MissingData({ user: userProp }) {
 
   const byBoard = board => visible
     .filter(e => e.board === board)
-    .sort((a, b) => b.missing.length - a.missing.length);
+    .sort((a, b) => (b.missing.length + b.passed.length) - (a.missing.length + a.passed.length));
   const prospects = byBoard(MISSING_BOARDS.PROSPECT);
   const opps      = byBoard(MISSING_BOARDS.OPP);
   const leads     = byBoard(MISSING_BOARDS.LEAD);
-  const fieldTotal = visible.reduce((n, e) => n + e.missing.length, 0);
+  // Passed dates are only in the field total once they count (see PASSED_DATES_COUNT_FROM)
+  const fieldTotal = visible.reduce((n, e) => n + e.count, 0);
+  const passedTotal = visible.reduce((n, e) => n + e.passed.length, 0);
 
   const selectedEntry = selected
     ? visible.find(e => e.item.id === selected.id && e.board === selected.board) ?? null
@@ -307,9 +392,10 @@ export default function MissingData({ user: userProp }) {
     const key = { [MISSING_BOARDS.PROSPECT]: 'prospects', [MISSING_BOARDS.OPP]: 'opportunities', [MISSING_BOARDS.LEAD]: 'leads' }[entry.board];
     const updatedItem = { ...entry.item, column_values: columnValues };
     setData(prev => ({ ...prev, [key]: prev[key].map(i => (i.id === entry.item.id ? updatedItem : i)) }));
-    const stillMissing = missingFields(updatedItem, entry.board);
+    // Same rules as the list: it stays while a field is empty or a date has passed
+    const after = missingEntry(updatedItem, entry.board);
     const outOfScope = !inScope(updatedItem, entry.board);
-    if (stillMissing.length === 0 || outOfScope) {
+    if (!after) {
       // Complete: move on to the next record in the same list
       const list = { [MISSING_BOARDS.PROSPECT]: prospects, [MISSING_BOARDS.OPP]: opps, [MISSING_BOARDS.LEAD]: leads }[entry.board];
       const idx = list.findIndex(e => e.item.id === entry.item.id);
@@ -319,7 +405,10 @@ export default function MissingData({ user: userProp }) {
         ? `${entry.item.name} saved and removed from the list (${STATUS_COLUMN[entry.board].label.toLowerCase()} changed) ✓`
         : `${entry.item.name} is complete ✓`);
     } else {
-      setToast(`Saved · ${stillMissing.length} still to fill in`);
+      const parts = [];
+      if (after.missing.length) parts.push(`${after.missing.length} still to fill in`);
+      if (after.passed.length) parts.push(`${after.passed.length} date${after.passed.length !== 1 ? 's' : ''} passed`);
+      setToast(`Saved · ${parts.join(' · ')}`);
     }
     setTimeout(() => setToast(''), 3000);
   }
@@ -374,7 +463,11 @@ export default function MissingData({ user: userProp }) {
                 <p className="text-muted text-[13px] mt-1">
                   {loading ? 'Checking your records…'
                     : visible.length === 0 ? 'Everything is filled in. Nice work.'
-                    : `${visible.length} record${visible.length !== 1 ? 's' : ''} · ${fieldTotal} field${fieldTotal !== 1 ? 's' : ''} to fill in`}
+                    : [
+                        `${visible.length} record${visible.length !== 1 ? 's' : ''}`,
+                        `${fieldTotal} field${fieldTotal !== 1 ? 's' : ''} to fill in`,
+                        passedTotal > 0 ? `${passedTotal} date${passedTotal !== 1 ? 's' : ''} passed` : null,
+                      ].filter(Boolean).join(' · ')}
                 </p>
               </div>
               <select
