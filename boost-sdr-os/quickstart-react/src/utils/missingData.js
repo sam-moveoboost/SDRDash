@@ -13,12 +13,18 @@
 //   Value: PS deals need PS Value and Transaction Currency; every other type
 //   needs ARR in USD. While Type of Deal is empty the value is flagged as not
 //   yet captured (a flag, not an extra missing field).
+//   Won requirements: monday will not let a deal move to Won without SF
+//   Registration, Industry, Use-Case, Departments, Products and ARR Source
+//   Type (WON_REQUIRED). All but SF Registration are asked for on every open
+//   deal so they are ready in advance; SF Registration is only asked for at
+//   the moment the deal is moved to Won (wonGaps). ARR Source Type "Not Set"
+//   counts as empty.
 //   Passed dates: Expected Close Date or Next Step Date before today (UK time)
 //   are flagged, except when Stage is Won, Lost or On hold. Until
 //   PASSED_DATES_COUNT_FROM this is a warning only; from that date each passed
 //   date counts as a field to fix (in the tab and the nav badge).
-// Deliberately not checked (agreed as nice-to-have or automated): Industry,
-// Job Title, Unqualified reason, Qualified Date, Reason for lost, Actual Close
+// Deliberately not checked (agreed as nice-to-have or automated): Industry on
+// leads, Job Title, Unqualified reason, Qualified Date, Reason for lost, Actual Close
 // Date, SDR on leads or opportunities.
 
 import { LEAD_COLS } from '../api/monday';
@@ -64,10 +70,24 @@ const F = {
   contact:     { id: 'email',           label: "Main contact's email", type: 'email' },
   oppSource:   { id: 'color_mkzaet62',  label: 'Source',            type: 'status' },
   oppConversion:{ id: 'color_mkza93q9', label: 'Conversion Activity', type: 'status' },
+  // Needed by monday to move a deal to Won
+  sfRegistration: { id: 'color_mm01sykt',   label: 'SF Registration', type: 'status' },
+  industry:       { id: 'dropdown_mkz4ve72', label: 'Industry',        type: 'dropdown' },
+  useCase:        { id: 'dropdown_mm1ad53y', label: 'Use-Case',        type: 'dropdown' },
+  departments:    { id: 'dropdown_mm1akj8y', label: 'Departments',     type: 'dropdown' },
+  products:       { id: 'dropdown_mm4xjwjm', label: 'Products',        type: 'dropdown' },
+  arrSource:      { id: 'color_mkz2wqw4',    label: 'ARR Source Type', type: 'status', emptyLabels: ['Not Set'] },
 };
 
+export const WON_STAGE = 'Won';
+// What monday requires before a deal can move to Won, SF Registration first
+export const WON_REQUIRED = [F.sfRegistration, F.industry, F.useCase, F.departments, F.products, F.arrSource];
+
 // The opportunity fields the sidebar treats specially
-export const OPP_FIELDS = { dealType: F.dealType, closeDate: F.closeDate, nextStepDate: F.nextStepDate };
+export const OPP_FIELDS = {
+  dealType: F.dealType, closeDate: F.closeDate, nextStepDate: F.nextStepDate,
+  sfRegistration: F.sfRegistration, arrSource: F.arrSource,
+};
 
 function cv(item, id) {
   return item.column_values?.find(c => c.id === id);
@@ -86,7 +106,23 @@ export function peopleIds(item, id) {
 }
 function filled(item, field) {
   if (field.type === 'multiple-person') return hasPeople(item, field.id);
-  return text(item, field.id) !== '';
+  const t = text(item, field.id);
+  return t !== '' && !(field.emptyLabels ?? []).includes(t);
+}
+
+// Whether a value typed or chosen in a panel (not saved yet) fills a field:
+// a non-blank string or a non-empty list, and not a label that counts as empty.
+function pendingFills(field, v) {
+  if (Array.isArray(v)) return v.length > 0;
+  if (v === undefined || v === null || String(v).trim() === '') return false;
+  return !(field.emptyLabels ?? []).includes(String(v));
+}
+
+// The Won requirements still empty, taking unsaved panel values into account
+// (pending: { columnId: value }). Used to block a move to Won until they are
+// filled, as monday does.
+export function wonGaps(item, pending = {}) {
+  return WON_REQUIRED.filter(f => (f.id in pending ? !pendingFills(f, pending[f.id]) : !filled(item, f)));
 }
 
 export { ukToday };
@@ -149,6 +185,8 @@ function oppMissing(item) {
   if (!linkedContact) need(F.contact);
   need(F.oppSource);
   need(F.oppConversion);
+  // Needed to move to Won, asked for in advance (SF Registration only at Won)
+  WON_REQUIRED.filter(f => f !== F.sfRegistration).forEach(need);
   return missing;
 }
 
@@ -252,7 +290,10 @@ export function buildMissingList({ prospects = [], leads, opportunities }, now =
 // yet saved placed straight after it, then the passed dates. Values typed into
 // a field that is no longer in this list (say PS Value, after switching the
 // choice from PS to another type) are never written.
-export function editableFields(entry, chosenType = '') {
+//
+// movingToWon adds the Won requirements that are still empty (SF Registration
+// first), so the panel can ask for them before the Stage change is saved.
+export function editableFields(entry, chosenType = '', { movingToWon = false } = {}) {
   const out = [];
   entry.missing.forEach(f => {
     out.push(f);
@@ -261,6 +302,9 @@ export function editableFields(entry, chosenType = '') {
     }
   });
   (entry.passed ?? []).forEach(p => { if (!out.includes(p.field)) out.push(p.field); });
+  if (movingToWon) {
+    WON_REQUIRED.filter(f => !filled(entry.item, f)).forEach(f => { if (!out.includes(f)) out.push(f); });
+  }
   return out;
 }
 
@@ -269,7 +313,7 @@ export function valuesToSave(fields, values) {
   const out = {};
   fields.forEach(f => {
     const v = values[f.id];
-    if (v !== undefined && String(v).trim() !== '') out[f.id] = v;
+    if (Array.isArray(v) ? v.length > 0 : v !== undefined && String(v).trim() !== '') out[f.id] = v;
   });
   return out;
 }

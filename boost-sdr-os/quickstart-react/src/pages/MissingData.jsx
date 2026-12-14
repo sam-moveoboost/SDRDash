@@ -11,6 +11,8 @@ import {
 } from '../api/monday';
 import ProgressBar from '../components/shared/ProgressBar';
 import UpdatesButton from '../components/shared/UpdatesButton';
+import MultiSelect from '../components/shared/MultiSelect';
+import { dropdownOptions } from '../utils/dropdown';
 import {
   MISSING_BOARDS,
   missingEntry,
@@ -21,6 +23,9 @@ import {
   ukToday,
   passedDatesCount,
   PASSED_DATES_COUNT_FROM,
+  WON_STAGE,
+  WON_REQUIRED,
+  wonGaps,
   STATUS_COLUMN,
   buildMissingList,
   statusOptions,
@@ -126,7 +131,10 @@ function MissingCard({ entry, selected, onClick }) {
 
 // ── Field editor ──────────────────────────────────────────────────
 function FieldInput({ field, value, onChange, options, users, minDate }) {
-  const dirty = value !== undefined && value !== '';
+  const dirty = Array.isArray(value) ? value.length > 0 : value !== undefined && value !== '';
+  if (field.type === 'dropdown') {
+    return <MultiSelect value={value ?? []} options={options} onChange={onChange} dirty={dirty} />;
+  }
   if (field.type === 'status') {
     return (
       <select value={value ?? ''} onChange={e => onChange(e.target.value)} className={inputCls(dirty)}>
@@ -166,6 +174,10 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
 
   const cols = boardCols[cfg.boardId] ?? [];
   const optionsFor = id => statusOptions(cols.find(c => c.id === id));
+  // Choices for a field's editor; labels that count as empty (ARR Source Type "Not Set") are left out
+  const choicesFor = f => f.type === 'dropdown' ? dropdownOptions(cols.find(c => c.id === f.id))
+    : f.type === 'status' ? optionsFor(f.id).filter(o => !(f.emptyLabels ?? []).includes(o.label))
+    : [];
 
   // Status / Stage is always editable, pre-filled with the current value
   const statusCol = STATUS_COLUMN[entry.board];
@@ -179,13 +191,20 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
   // Type of Deal chosen here but not saved yet: reveal the value fields it needs
   const typeId = OPP_FIELDS.dealType.id;
   const chosenType = values[typeId] ? (optionsFor(typeId).find(o => String(o.index) === values[typeId])?.label ?? '') : '';
-  const fields = editableFields(entry, chosenType);
+  // Moving a deal to Won: monday needs SF Registration and the other Won fields first
+  const chosenStage = optionsFor(statusCol.id).find(o => String(o.index) === statusValue)?.label ?? '';
+  const movingToWon = entry.board === MISSING_BOARDS.OPP && statusChanged && chosenStage === WON_STAGE;
+  const fields = editableFields(entry, chosenType, { movingToWon });
   const passedIds = new Set((entry.passed ?? []).map(p => p.field.id));
-  const missingShown = fields.filter(f => !passedIds.has(f.id));
+  // In monday's order, SF Registration first
+  const wonFields = movingToWon ? WON_REQUIRED.filter(f => fields.includes(f)) : [];
+  const missingShown = fields.filter(f => !passedIds.has(f.id) && !wonFields.includes(f));
   const revealedIds = new Set(missingShown.filter(f => !entry.missing.includes(f)).map(f => f.id));
   const today = ukToday();
   const toSave = valuesToSave(fields, values);
   const filledCount = Object.keys(toSave).length + (statusChanged ? 1 : 0);
+  const wonStillNeeded = movingToWon ? wonGaps(entry.item, toSave) : [];
+  const blocked = wonStillNeeded.length > 0;
 
   async function handleSave() {
     const cv = {};
@@ -197,6 +216,7 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
     });
     if (statusChanged) cv[statusCol.id] = { index: Number(values[statusCol.id]) };
     if (!Object.keys(cv).length) return;
+    if (blocked) { setError(`To mark this deal Won, fill in ${wonStillNeeded.map(f => f.label).join(', ')}`); return; }
     if (toSave.numeric_mm5pgbax !== undefined) {
       const n = Number(toSave.numeric_mm5pgbax);
       if (!(n >= 0 && n <= 100)) { setError('Win Probability must be between 0 and 100'); return; }
@@ -262,6 +282,20 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
             {sortAlpha(optionsFor(statusCol.id), o => o.label).map(o => <option key={o.index} value={String(o.index)}>{o.label}</option>)}
           </select>
         </div>
+        {movingToWon && wonFields.length > 0 && (
+          <div className="rounded-xl border border-emerald/40 bg-pale/40 px-3.5 py-3 space-y-3">
+            <div>
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-emerald">Needed to mark Won</p>
+              <p className="text-[12px] text-ink mt-1">monday will not move a deal to Won until these are filled in.</p>
+            </div>
+            {wonFields.map(f => (
+              <div key={f.id}>
+                <label className="text-[10.5px] font-bold uppercase tracking-wider text-muted block mb-1">{f.label}</label>
+                <FieldInput field={f} value={values[f.id]} onChange={v => setValues(prev => ({ ...prev, [f.id]: v }))} options={choicesFor(f)} users={users} />
+              </div>
+            ))}
+          </div>
+        )}
         {entry.passed?.length > 0 && (
           <div className="rounded-xl border border-amber/40 bg-amber-soft/40 px-3.5 py-3 space-y-3">
             <div>
@@ -302,7 +336,7 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
               field={f}
               value={values[f.id]}
               onChange={v => setValues(prev => ({ ...prev, [f.id]: v }))}
-              options={f.type === 'status' ? optionsFor(f.id) : []}
+              options={choicesFor(f)}
               users={users}
               minDate={DATE_FIELD_IDS.has(f.id) ? today : undefined}
             />
@@ -319,12 +353,14 @@ function FixPanel({ entry, boardCols, users, me, accountSlug, onClose, onSaved }
       <div className="px-5 py-4 border-t border-line flex-shrink-0">
         {error && <p className="text-[12px] font-semibold mb-2 text-red">Error: {error}</p>}
         <button
-          disabled={saving || filledCount === 0}
+          disabled={saving || filledCount === 0 || blocked}
           onClick={handleSave}
           className="w-full font-heading font-semibold text-[14px] py-2.5 rounded-full transition-all disabled:opacity-40"
-          style={{ background: filledCount > 0 ? cfg.accentColor : '#e4e6e4', color: filledCount > 0 ? 'white' : '#757c77' }}
+          style={{ background: filledCount > 0 && !blocked ? cfg.accentColor : '#e4e6e4', color: filledCount > 0 && !blocked ? 'white' : '#757c77' }}
         >
-          {saving ? 'Saving…' : filledCount > 0 ? `Save ${filledCount} field${filledCount > 1 ? 's' : ''}` : 'Fill in a field to save'}
+          {saving ? 'Saving…'
+            : blocked ? `Fill in ${wonStillNeeded.length} more to mark Won`
+            : filledCount > 0 ? `Save ${filledCount} field${filledCount > 1 ? 's' : ''}` : 'Fill in a field to save'}
         </button>
       </div>
     </div>

@@ -582,6 +582,10 @@ const OPPORTUNITY_FIELD_IDS = [
   'color_mkzaet62',   // SOURCE
   'color_mm0gr7a7',   // REASON_LOST
   'dropdown_mkz4ve72', // INDUSTRY
+  'dropdown_mm1ad53y', // USE_CASE
+  'dropdown_mm1akj8y', // DEPARTMENTS
+  'dropdown_mm4xjwjm', // PRODUCTS
+  'color_mm01sykt',   // SF_REGISTRATION
   'dropdown_mm7gk2vd', // MONDAY_REP
   'deal_expected_close_date',
   'deal_close_date',
@@ -1270,6 +1274,8 @@ export function buildColumnValue(type, value) {
   } else if (type === 'color' || type === 'status') {
     return isEmpty ? null : { label: String(value) };
   } else if (type === 'dropdown') {
+    // A list of label names (multi-select) or one name
+    if (Array.isArray(value)) return value.length ? { labels: value.map(String) } : null;
     return isEmpty ? null : { labels: [String(value)] };
   } else if (type === 'date') {
     return isEmpty ? null : { date: String(value) };
@@ -1344,7 +1350,8 @@ const MISSING_OPP_FIELDS = `
     "color_mkz28c27", "color_mkz2atw5", "color_mkxerb02", "color_mm4xexb2",
     "numeric_mm1j3hkq", "numeric_mkz3h4rp", "color_mkzaet62", "color_mkza93q9",
     "deal_expected_close_date", "deal_owner", "numeric_mm5pgbax", "color_mm5phjr9",
-    "text_mkz2m8qz", "date_mkz2b26d", "deal_contact", "email", "text8"
+    "text_mkz2m8qz", "date_mkz2b26d", "deal_contact", "email", "text8",
+    "color_mkz2wqw4", "color_mm01sykt", "dropdown_mkz4ve72", "dropdown_mm1ad53y", "dropdown_mm1akj8y", "dropdown_mm4xjwjm"
   ]) { id text value ${REL_FRAGMENT} }
 `;
 

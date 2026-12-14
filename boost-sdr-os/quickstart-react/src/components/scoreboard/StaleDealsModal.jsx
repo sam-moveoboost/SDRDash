@@ -275,6 +275,12 @@ export default function StaleDealsModal({ staleOpps, team = [], onClose, onDealU
 
   async function handleSave() {
     if (!selected || !Object.keys(edits).length) return;
+    // monday needs SF Registration, Industry, Use-Case, Departments, Products and
+    // ARR Source Type before a deal can be Won; this modal cannot edit those.
+    if (fieldMap.stage && edits[fieldMap.stage.id] === 'Won') {
+      setSavedMsg('Error: To mark a deal Won, open it in Pipeline: SF Registration and the other Won fields are needed first.');
+      return;
+    }
     setSaving(true);
     setSavedMsg('');
     try {

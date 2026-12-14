@@ -7,6 +7,7 @@ import {
   editableFields,
   valuesToSave,
   ukToday,
+  wonGaps,
 } from './missingData';
 
 const OPP = MISSING_BOARDS.OPP;
@@ -36,6 +37,11 @@ function opp(overrides = {}) {
     color_mkzaet62: col('color_mkzaet62', 'Inbound'),
     color_mkza93q9: col('color_mkza93q9', 'Demo'),
     deal_owner: col('deal_owner', 'Sam', { personsAndTeams: [{ id: 7, kind: 'person' }] }),
+    color_mkz2wqw4: col('color_mkz2wqw4', 'Inbound'),
+    dropdown_mkz4ve72: col('dropdown_mkz4ve72', 'Healthcare', { ids: [21] }),
+    dropdown_mm1ad53y: col('dropdown_mm1ad53y', 'Expansion', { ids: [4] }),
+    dropdown_mm1akj8y: col('dropdown_mm1akj8y', 'Administration', { ids: [14] }),
+    dropdown_mm4xjwjm: col('dropdown_mm4xjwjm', 'PS Code (Daily)', { ids: [7] }),
   };
   Object.entries(overrides).forEach(([id, c]) => { if (c === null) delete base[id]; else base[id] = c; });
   return { id: '1', name: 'Acme', column_values: Object.values(base) };
@@ -164,6 +170,48 @@ describe('value when Type of Deal is empty', () => {
     const e = missingEntry(opp({ color_mkz2atw5: col('color_mkz2atw5', 'PS'), numeric_mm1j3hkq: col('numeric_mm1j3hkq', '') }), OPP, NOW);
     expect(ids(e.missing)).toEqual(['numeric_mkz3h4rp', 'color_mm4xexb2']);
     expect(e.valuePending).toBe(false);
+  });
+});
+
+describe('fields monday needs to move a deal to Won', () => {
+  const empty = id => ({ [id]: col(id, '') });
+
+  it('asks for Industry, Use-Case, Departments, Products and ARR Source Type on open deals', () => {
+    const e = missingEntry(opp({
+      ...empty('dropdown_mkz4ve72'), ...empty('dropdown_mm1ad53y'), ...empty('dropdown_mm1akj8y'),
+      ...empty('dropdown_mm4xjwjm'), ...empty('color_mkz2wqw4'),
+    }), OPP, NOW);
+    expect(ids(e.missing)).toEqual(['dropdown_mkz4ve72', 'dropdown_mm1ad53y', 'dropdown_mm1akj8y', 'dropdown_mm4xjwjm', 'color_mkz2wqw4']);
+  });
+
+  it('counts ARR Source Type "Not Set" as empty', () => {
+    const e = missingEntry(opp({ color_mkz2wqw4: col('color_mkz2wqw4', 'Not Set') }), OPP, NOW);
+    expect(ids(e.missing)).toEqual(['color_mkz2wqw4']);
+  });
+
+  it('does not list SF Registration in advance', () => {
+    expect(missingEntry(opp(), OPP, NOW)).toBeNull();
+  });
+
+  it('asks for SF Registration first when moving to Won', () => {
+    const item = opp({ ...empty('dropdown_mm4xjwjm') });
+    expect(ids(wonGaps(item))).toEqual(['color_mm01sykt', 'dropdown_mm4xjwjm']);
+    const e = missingEntry(item, OPP, NOW);
+    expect(ids(editableFields(e, '', { movingToWon: true }))).toEqual(['dropdown_mm4xjwjm', 'color_mm01sykt']);
+    expect(ids(editableFields(e))).toEqual(['dropdown_mm4xjwjm']);
+  });
+
+  it('counts values chosen but not yet saved', () => {
+    const item = opp({ ...empty('dropdown_mm4xjwjm') });
+    expect(wonGaps(item, { color_mm01sykt: 'Logged', dropdown_mm4xjwjm: ['Claude'] })).toEqual([]);
+    expect(ids(wonGaps(item, { color_mm01sykt: 'Logged', dropdown_mm4xjwjm: [] }))).toEqual(['dropdown_mm4xjwjm']);
+    expect(ids(wonGaps(opp({ color_mm01sykt: col('color_mm01sykt', 'Logged') }), { color_mkz2wqw4: 'Not Set' }))).toEqual(['color_mkz2wqw4']);
+  });
+
+  it('saves lists of dropdown labels', () => {
+    const e = missingEntry(opp({ ...empty('dropdown_mm4xjwjm') }), OPP, NOW);
+    expect(valuesToSave(editableFields(e), { dropdown_mm4xjwjm: [] })).toEqual({});
+    expect(valuesToSave(editableFields(e), { dropdown_mm4xjwjm: ['Claude', 'Retainer'] })).toEqual({ dropdown_mm4xjwjm: ['Claude', 'Retainer'] });
   });
 });
 

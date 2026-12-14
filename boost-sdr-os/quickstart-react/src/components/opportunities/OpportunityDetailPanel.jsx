@@ -7,6 +7,9 @@ import { EventPicker } from '../events/EventPicker';
 import UpdatesButton from '../shared/UpdatesButton';
 import { sortAlpha } from '../../utils/sortOptions';
 import { useBilling } from '../../billing/BillingContext';
+import MultiSelect from '../shared/MultiSelect';
+import { dropdownOptions, dropdownSelected, sameSelection } from '../../utils/dropdown';
+import { WON_STAGE, wonGaps } from '../../utils/missingData';
 
 // Puts the event link back onto column values returned by a mutation —
 // mutation responses carry no linked_item_ids, so without this the deal would
@@ -69,6 +72,10 @@ export const COL = {
   REGION: 'color_mkxerb02',
   SOURCE: 'color_mkzaet62',
   INDUSTRY: 'dropdown_mkz4ve72',
+  USE_CASE: 'dropdown_mm1ad53y',
+  DEPARTMENTS: 'dropdown_mm1akj8y',
+  PRODUCTS: 'dropdown_mm4xjwjm',
+  SF_REGISTRATION: 'color_mm01sykt',
   // Dropdown with free-typed labels — new names are added to the column on save.
   MONDAY_REP: 'dropdown_mm7gk2vd',
   CONVERSION_ACTIVITY: 'color_mkza93q9',
@@ -150,6 +157,14 @@ function ComboField({ label, value, options, dirty, onChange, placeholder }) {
       <datalist id={listId}>
         {sortAlpha(options).map(o => <option key={o} value={o} />)}
       </datalist>
+    </FieldRow>
+  );
+}
+
+function MultiField({ label, value, options, dirty, onChange, invalid }) {
+  return (
+    <FieldRow label={label}>
+      <MultiSelect value={value} options={options} dirty={dirty} invalid={invalid} onChange={onChange} />
     </FieldRow>
   );
 }
@@ -259,6 +274,19 @@ export default function OpportunityDetailPanel({ item, isNew, boardCols, wsUsers
   function set(id, value) {
     setEdits(prev => ({ ...prev, [id]: value }));
   }
+  // Multi-select dropdowns (Industry, Use-Case, Departments, Products): a list
+  // of label names; going back to what is saved clears the edit.
+  function currentMulti(id) { return dropdownSelected(item, id, colOf(id)); }
+  function setMulti(id, list) {
+    setEdits(prev => {
+      const next = { ...prev };
+      if (sameSelection(list, currentMulti(id))) delete next[id]; else next[id] = list;
+      return next;
+    });
+  }
+  function multiProps(id) {
+    return { value: val(id, currentMulti(id)), options: dropdownOptions(colOf(id)), dirty: dirty(id), onChange: l => setMulti(id, l) };
+  }
   function currentText(id) { return colText(item, id); }
   function currentDate(id) { return currentText(id)?.split(' ')[0] ?? ''; }
   function currentPerson(id) { return parsePersonIds(colValue(item, id))[0] ?? ''; }
@@ -268,6 +296,10 @@ export default function OpportunityDetailPanel({ item, isNew, boardCols, wsUsers
   async function handleSave() {
     const changed = Object.keys(edits);
     if (!changed.length && !eventChanged) return;
+    if (wonNeeded.length) {
+      setSavedMsg(`Error: To mark this deal Won, fill in ${wonNeeded.map(f => f.label).join(', ')}`);
+      return;
+    }
     if (changed.includes('name') && !String(edits.name).trim()) {
       setSavedMsg('Error: Name cannot be empty');
       return;
@@ -316,12 +348,16 @@ export default function OpportunityDetailPanel({ item, isNew, boardCols, wsUsers
 
   async function handleCreate() {
     if (!newName.trim()) return;
+    if (wonNeeded.length) {
+      setSavedMsg(`Error: To create it as Won, fill in ${wonNeeded.map(f => f.label).join(', ')}`);
+      return;
+    }
     setSaving(true);
     setSavedMsg('');
     try {
       const cv = {};
       for (const [colId, rawValue] of Object.entries(edits)) {
-        if (rawValue === undefined || rawValue === null || rawValue === '') continue;
+        if (rawValue === undefined || rawValue === null || rawValue === '' || (Array.isArray(rawValue) && !rawValue.length)) continue;
         const type = PEOPLE_COL_IDS.has(colId) ? 'person'
           : colId === COL.MONDAY_REP ? 'dropdown'
           : (colOf(colId)?.type ?? 'text');
@@ -375,6 +411,12 @@ export default function OpportunityDetailPanel({ item, isNew, boardCols, wsUsers
   const accountLinked = currentText(COL.ACCOUNT);
   const dirtyCount = Object.keys(edits).length + (eventChanged ? 1 : 0);
   const isPS = val(COL.TYPE_OF_DEAL, currentText(COL.TYPE_OF_DEAL)) === 'PS';
+  // Moving to Won: monday requires SF Registration and the other Won fields
+  // first (rules in utils/missingData.js), so Save waits until they are filled.
+  const movingToWon = edits[COL.STAGE] === WON_STAGE && currentText(COL.STAGE) !== WON_STAGE;
+  const wonNeeded = movingToWon ? wonGaps(item, edits) : [];
+  const wonNeededIds = new Set(wonNeeded.map(f => f.id));
+  const blocked = wonNeeded.length > 0;
 
   return (
     <div className="h-full flex flex-col">
@@ -434,6 +476,26 @@ export default function OpportunityDetailPanel({ item, isNew, boardCols, wsUsers
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
 
+        {/* Needed before the Stage can be saved as Won */}
+        {movingToWon && (
+          <div className={`rounded-xl border px-3.5 py-3 space-y-3 ${blocked ? 'border-amber/50 bg-amber-soft/40' : 'border-emerald/40 bg-pale/40'}`}>
+            <div>
+              <p className={`text-[10.5px] font-bold uppercase tracking-wider ${blocked ? 'text-amber-ink' : 'text-emerald'}`}>
+                {blocked ? `Needed to mark Won · ${wonNeeded.length} to go` : 'Ready to mark Won ✓'}
+              </p>
+              <p className="text-[12px] text-ink mt-1">monday will not move a deal to Won until SF Registration, Industry, Use-Case, Departments, Products and ARR Source Type are filled in.</p>
+            </div>
+            <StatusField label="SF Registration" value={val(COL.SF_REGISTRATION, currentText(COL.SF_REGISTRATION))} options={labelsOf(COL.SF_REGISTRATION)} dirty={dirty(COL.SF_REGISTRATION)} onChange={v => set(COL.SF_REGISTRATION, v)} />
+            {wonNeededIds.has(COL.INDUSTRY) && <MultiField label="Industry" {...multiProps(COL.INDUSTRY)} />}
+            {wonNeededIds.has(COL.USE_CASE) && <MultiField label="Use-Case" {...multiProps(COL.USE_CASE)} />}
+            {wonNeededIds.has(COL.DEPARTMENTS) && <MultiField label="Departments" {...multiProps(COL.DEPARTMENTS)} />}
+            {wonNeededIds.has(COL.PRODUCTS) && <MultiField label="Products" {...multiProps(COL.PRODUCTS)} />}
+            {wonNeededIds.has(COL.ARR_SOURCE_TYPE) && (
+              <StatusField label="ARR Source Type" value={val(COL.ARR_SOURCE_TYPE, currentText(COL.ARR_SOURCE_TYPE))} options={labelsOf(COL.ARR_SOURCE_TYPE).filter(l => l !== 'Not Set')} dirty={dirty(COL.ARR_SOURCE_TYPE)} onChange={v => set(COL.ARR_SOURCE_TYPE, v)} />
+            )}
+          </div>
+        )}
+
         {/* Pipeline & forecast */}
         <div>
           <SectionLabel>Pipeline &amp; Forecast</SectionLabel>
@@ -474,9 +536,15 @@ export default function OpportunityDetailPanel({ item, isNew, boardCols, wsUsers
             <StatusField label="ARR Source Type" value={val(COL.ARR_SOURCE_TYPE, currentText(COL.ARR_SOURCE_TYPE))} options={labelsOf(COL.ARR_SOURCE_TYPE)} dirty={dirty(COL.ARR_SOURCE_TYPE)} onChange={v => set(COL.ARR_SOURCE_TYPE, v)} />
             <StatusField label="Region" value={val(COL.REGION, currentText(COL.REGION))} options={labelsOf(COL.REGION)} dirty={dirty(COL.REGION)} onChange={v => set(COL.REGION, v)} />
             <StatusField label="Source" value={val(COL.SOURCE, currentText(COL.SOURCE))} options={labelsOf(COL.SOURCE)} dirty={dirty(COL.SOURCE)} onChange={v => set(COL.SOURCE, v)} />
-            <StatusField label="Industry" value={val(COL.INDUSTRY, currentText(COL.INDUSTRY))} options={labelsOf(COL.INDUSTRY)} dirty={dirty(COL.INDUSTRY)} onChange={v => set(COL.INDUSTRY, v)} />
+            <StatusField label="SF Registration" value={val(COL.SF_REGISTRATION, currentText(COL.SF_REGISTRATION))} options={labelsOf(COL.SF_REGISTRATION)} dirty={dirty(COL.SF_REGISTRATION)} onChange={v => set(COL.SF_REGISTRATION, v)} />
             <StatusField label="Conversion Activity" value={val(COL.CONVERSION_ACTIVITY, currentText(COL.CONVERSION_ACTIVITY))} options={labelsOf(COL.CONVERSION_ACTIVITY)} dirty={dirty(COL.CONVERSION_ACTIVITY)} onChange={v => set(COL.CONVERSION_ACTIVITY, v)} />
             <StatusField label="ARR Length" value={val(COL.ARR_LENGTH, currentText(COL.ARR_LENGTH))} options={labelsOf(COL.ARR_LENGTH)} dirty={dirty(COL.ARR_LENGTH)} onChange={v => set(COL.ARR_LENGTH, v)} />
+          </div>
+          <div className="space-y-3 mt-3">
+            <MultiField label="Industry" {...multiProps(COL.INDUSTRY)} />
+            <MultiField label="Use-Case" {...multiProps(COL.USE_CASE)} />
+            <MultiField label="Departments" {...multiProps(COL.DEPARTMENTS)} />
+            <MultiField label="Products" {...multiProps(COL.PRODUCTS)} />
           </div>
         </div>
 
@@ -541,16 +609,18 @@ export default function OpportunityDetailPanel({ item, isNew, boardCols, wsUsers
           <p className={`text-[12px] font-semibold mb-2 ${savedMsg.startsWith('Error') ? 'text-red' : 'text-emerald'}`}>{savedMsg}</p>
         )}
         <button
-          disabled={saving || (isNew ? !newName.trim() : dirtyCount === 0)}
+          disabled={saving || blocked || (isNew ? !newName.trim() : dirtyCount === 0)}
           onClick={isNew ? handleCreate : handleSave}
           className="w-full font-heading font-semibold text-[14px] py-2.5 rounded-full transition-all disabled:opacity-40"
           style={{
-            background: (isNew ? newName.trim().length > 0 : dirtyCount > 0) ? '#1a385e' : '#e4e6e4',
-            color: (isNew ? newName.trim().length > 0 : dirtyCount > 0) ? 'white' : '#757c77',
+            background: !blocked && (isNew ? newName.trim().length > 0 : dirtyCount > 0) ? '#1a385e' : '#e4e6e4',
+            color: !blocked && (isNew ? newName.trim().length > 0 : dirtyCount > 0) ? 'white' : '#757c77',
           }}
         >
           {saving
             ? (isNew ? 'Creating…' : 'Saving…')
+            : blocked
+              ? `Fill in ${wonNeeded.length} more to mark Won`
             : isNew
               ? 'Create Opportunity'
               : dirtyCount > 0 ? `Save ${dirtyCount} change${dirtyCount > 1 ? 's' : ''}` : 'No changes'}
